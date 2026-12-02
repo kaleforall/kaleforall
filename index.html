@@ -36,6 +36,7 @@
   .banner.alarm{background:linear-gradient(180deg,#3a0f11,#220a0b);border-color:#8a2124;animation:pulse 1.2s ease-in-out infinite}
   .banner.alarm .b-title{color:#ff6b6d} .banner.alarm .b-msg{color:#ffd3d3}
   @keyframes pulse{0%,100%{border-color:#8a2124}50%{border-color:#ff4d4f}}
+  body.old-ios .banner.alarm,body.old-ios .d-top.alarm{animation:none;border-color:#ff4d4f}
   .banner .b-row{display:flex;gap:8px;margin-top:12px}
   .banner .b-row button{flex:1}
   .banner .b-row[hidden]{display:none}
@@ -494,6 +495,8 @@ const DTC_TEXT = {
 };
 
 /* ============================== helpers ============================== */
+// Old iPads (iOS 12 and earlier, like the iPad mini 2) run short on memory: no photo background and no pulsing alarm there.
+const OLD_IOS = (() => { const m = navigator.userAgent.match(/(?:iPad|iPhone|iPod).*? OS (\d+)_/); return !!m && +m[1] <= 12; })();
 const $ = s => document.querySelector(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const cToF = c => c * 9 / 5 + 32;
@@ -558,6 +561,7 @@ class BleElm {
   }
   async attach() {
     const server = await this.device.gatt.connect();
+    crumb('looking for the data channel');
     let rx = null, tx = null;
     for (const uuid of SERVICE_UUIDS) {
       let svc; try { svc = await server.getPrimaryService(uuid); } catch (e) { continue; }
@@ -567,6 +571,7 @@ class BleElm {
       if (r && t) { rx = r; tx = t; break; }
     }
     if (!rx || !tx) throw new Error('NO_CHANNEL');
+    crumb('opening the data channel');
     this.rx = rx; this.tx = tx;
     if (!this._bound) { this._bound = e => this.onData(e.target.value); }
     rx.addEventListener('characteristicvaluechanged', this._bound);
@@ -1539,6 +1544,7 @@ function saveLog() {
   if (!store.set('th_log', S.log)) { try { localStorage.removeItem('th_log'); } catch (e) {} S.log = S.log.slice(Math.floor(S.log.length / 3)); store.set('th_log', S.log); }
 }
 window.addEventListener('pagehide', saveLog);
+window.addEventListener('pagehide', () => store.set('th_crumb', null));   // a normal close isn't a crash
 function csv(rows) { return [COLS.join(','), ...(rows || S.log).map(r => r.map(x => /[",\s]/.test(String(x)) ? '"' + String(x).replace(/"/g, '""') + '"' : x).join(','))].join('\n'); }
 function stats(rows, idx, filt) {
   let n = 0, s = 0, mn = Infinity, mx = -Infinity;
@@ -2191,7 +2197,7 @@ function renderBanner() {
   const list = Object.values(S.alerts).sort((a, b) => LV[b.level] - LV[a.level] || b.at - a.at);
   const bn = $('#banner'), top1 = list[0];
   if (S.scan) { const p = Math.round(scanFrac() * 100); bn.className = 'banner' + (S.scan.prompt ? ' warn' : ''); $('#bTitle').textContent = S.scan.prompt || 'Scanning the truck… ' + p + '%'; $('#bMsg').textContent = S.scan.msg; $('#bMore').textContent = S.scan.prompt ? '' : 'Stay parked. Leave it idling.'; $('#bRow').hidden = true; }
-  else if (!S.running) { bn.className = 'banner'; $('#bTitle').textContent = 'Not connected'; $('#bMsg').textContent = 'Plug in the reader, start the truck, then tap Connect.'; $('#bMore').textContent = ''; $('#bRow').hidden = true; }
+  else if (!S.running) { bn.className = 'banner' + (S.resetNote ? ' warn' : ''); $('#bTitle').textContent = S.resetNote ? 'Page restarted while' : 'Not connected'; $('#bMsg').textContent = S.resetNote || 'Plug in the reader, start the truck, then tap Connect.'; $('#bMore').textContent = ''; $('#bRow').hidden = true; }
   else if (!top1) { bn.className = 'banner ok'; $('#bTitle').textContent = 'All good'; $('#bMsg').textContent = 'Watching temps, charging, fuel trims, misfires and codes.'; $('#bMore').textContent = ''; $('#bRow').hidden = true; }
   else {
     bn.className = 'banner ' + top1.level; $('#bTitle').textContent = top1.title; $('#bMsg').textContent = top1.msg;
@@ -2239,11 +2245,15 @@ async function loop() {
       if (e.message === 'disconnected') break;
     }
     cycle++;
+    if (cycle % 30 === 0) crumb((S.demo ? 'running Demo' : 'reading the truck') + ' · ' + cycle + ' updates in');
     const dt = Date.now() - start; if (dt < 700) await sleep(700 - dt);
   }
 }
 
+// Connect breadcrumbs: if the page resets partway through, the next load says which step it was on.
+function crumb(step) { store.set('th_crumb', { step, at: Date.now() }); }
 async function start(demo) {
+  S.resetNote = null; crumb(demo ? 'starting Demo' : 'starting to connect');
   unlockAudio();
   S.demo = demo; S.data = {}; S.alerts = {}; S.cond = {}; S.fails = {}; S.transSrc = null; S.transFails = 0; S.lastOk = 0; S.engineOnAt = null;
   S.mis = { cur: Array(8).fill(null), ewma: Array(8).fill(null), base: Array(8).fill(null), warm: Array(8).fill(0), hist: [[], [], [], [], [], [], [], []], supported: null, fails: 0 };
@@ -2251,20 +2261,20 @@ async function start(demo) {
   S.gm = { val: {}, ok: {}, fails: {} };
   S.smog = null; S.leak = newLeak(); S.leakTest = null; S.leakTestResult = null;
   S.odoAdd = 0; S.odoOk = null; S.odoFails = 0; S.trip = { gal: 0, mi: 0 }; S.mpgNow = null; S.fuelT = null;
-  if (!demo) syncLoad().catch(() => {});
   if (demo || (S.logMeta && S.logMeta.demo)) { S.log = []; S.logMeta = null; S.history = []; }
   try {
     if (demo) { S.elm = new DemoElm(); }
     else {
       S.elm = new BleElm();
-      status('Pick your reader in the list…');
+      status('Pick your reader in the list…'); crumb('opening the reader list');
       await S.elm.pick();
+      crumb('linking to ' + S.elm.name);
       status('Connecting to ' + S.elm.name + '…');
       await S.elm.attach();
       S.elm.onDisconnect = onDrop;
     }
   } catch (e) {
-    S.elm = null;
+    S.elm = null; store.set('th_crumb', null);   // a failed connect isn't a crash
     if (e.message === 'NO_BT') status('This browser can\'t use Bluetooth. Open this page in the free Bluefy app.');
     else if (e.message === 'NO_CHANNEL') status('Connected, but that reader has no open data channel — it may be locked to its own app.');
     else if (/cancel/i.test(e.message) || e.name === 'NotFoundError') status('No reader picked.');
@@ -2272,8 +2282,11 @@ async function start(demo) {
     return;
   }
   S.running = true; setButtons(); render(); keepAwake();
+  crumb(demo ? 'running Demo' : 'waking the reader');
   const ok = await initElm();
   if (!ok) return;
+  if (!demo) syncLoad().catch(() => {});   // after the reader is up, so the connect step does one thing at a time
+  crumb(demo ? 'running Demo' : 'reading the truck (first update)');
   status('Connected. Reading the truck…');
   await loop();
 }
@@ -2292,7 +2305,7 @@ function stop() {
   S.running = false; if (S.drive) finishDrive('disconnected'); saveLog();
   if (S.elm) S.elm.close();
   try { S.wl && S.wl.release(); } catch (e) {}
-  S.alerts = {}; setButtons(); render(); status('Disconnected.');
+  S.alerts = {}; store.set('th_crumb', null); setButtons(); render(); status('Disconnected.');
 }
 function setButtons() {
   $('#connectBtn').textContent = S.running ? 'Disconnect' : 'Connect to truck';
@@ -2339,8 +2352,10 @@ const BGS = [
 ];
 const BG_OLD = { forest: 'oldgrowth', river: 'oldgrowth', coast: 'oldgrowth', mountain: 'oldgrowth', night: 'oldgrowth' };   // retired scenes
 function setBg(id, quiet) {
-  const b = BGS.find(x => x.id === (BG_OLD[id] || id)) || BGS[0], on = b.id !== 'none';
-  S.bg = b.id; store.set('th_bg', b.id);
+  let b = BGS.find(x => x.id === (BG_OLD[id] || id)) || BGS[0];
+  if (OLD_IOS && b.id !== 'none') { if (!quiet) toast('Photos are off on this older iPad. They crash it.'); b = BGS[0]; }
+  const on = b.id !== 'none';
+  S.bg = b.id; if (!OLD_IOS) store.set('th_bg', b.id);
   $('#bg').style.backgroundImage = on ? `url("bg/${b.id}.jpg")` : 'none';
   $('#bg').style.backgroundPosition = b.pos || '50% 50%';
   document.body.classList.toggle('has-bg', on);
@@ -2349,6 +2364,7 @@ function setBg(id, quiet) {
   if (!quiet) toast(b.name);
 }
 function stepBg(d) { const i = BGS.findIndex(x => x.id === S.bg); setBg(BGS[(i + d + BGS.length) % BGS.length].id); }
+if (OLD_IOS) { $('#bgGrid').innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:13px">Photo backgrounds are off on this older iPad so it doesn\'t run out of memory.</div>'; } else
 $('#bgGrid').innerHTML = BGS.map(b => `<button data-id="${b.id}" aria-label="${b.name}"><span class="bg-th"${b.id !== 'none' ? ` style="background-image:url('bg/${b.id}-thumb.jpg')"` : ''}></span><span class="bg-lb">${b.name}</span></button>`).join('');
 $('#bgGrid').onclick = e => { const t = e.target.closest('button'); if (t) setBg(t.dataset.id); };
 $('#bgBtn').onclick = () => stepBg(1);
@@ -2356,6 +2372,7 @@ $('#dBg').onclick = () => stepBg(1);
 $('#bgPrev').onclick = () => stepBg(-1);
 $('#bgNext').onclick = () => stepBg(1);
 setBg(store.get('th_bg', 'none'), true);
+if (OLD_IOS) document.body.classList.add('old-ios');
 
 $('#cfgSave').onclick = testCloud;
 $('#scanBtn').onclick = startScan;
@@ -2366,6 +2383,8 @@ $('#cfgFlush').onclick = () => { S.cloudMsg = null; if (!S.queue.length) { toast
 $('#cfgRepo').value = S.cfg.repo || 'kaleforall/truck-logs'; $('#cfgToken').value = S.cfg.token || '';
 
 if (S.logTrimmed) saveLog();
+{ const c = store.get('th_crumb', null); store.set('th_crumb', null);
+  if (c && c.step && Date.now() - c.at < 6 * 3600000) S.resetNote = `${c.step} · ${hhmm(c.at)}`; }
 buildUI(); renderFills(); render(); setButtons(); checkStaleDrive(); flushQueue();
 if (S.cfg.token) syncLoad().then(() => { if (syncDirty) syncSoon(); }).catch(() => {});
 if (!navigator.bluetooth) status('Open this page in the free Bluefy app to connect. Demo works anywhere.');
