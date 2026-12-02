@@ -35,7 +35,7 @@
   .banner.warn .b-title{color:var(--warn)} .banner.warn .b-msg{color:#f1dcb0}
   .banner.alarm{background:linear-gradient(180deg,#3a0f11,#220a0b);border-color:#8a2124;animation:pulse 1.2s ease-in-out infinite}
   .banner.alarm .b-title{color:#ff6b6d} .banner.alarm .b-msg{color:#ffd3d3}
-  @keyframes pulse{0%,100%{box-shadow:0 0 0 0 rgba(255,77,79,.0)}50%{box-shadow:0 0 0 6px rgba(255,77,79,.35)}}
+  @keyframes pulse{0%,100%{border-color:#8a2124}50%{border-color:#ff4d4f}}
   .banner .b-row{display:flex;gap:8px;margin-top:12px}
   .banner .b-row button{flex:1}
   .banner .b-row[hidden]{display:none}
@@ -731,6 +731,20 @@ class DemoElm {
 }
 
 /* ============================== state ============================== */
+// The drive log lives in memory and in the browser's storage. 12,000 rows (about 4 MB saved, rewritten every 20 rows)
+// crashed the old iPad. Now it holds 4,000 rows: the newest half at full detail, older rows thinned to every other one
+// (rows with alerts kept), so a long drive is still there end to end.
+const LOG_MAX = 4000, LOG_SAVE_EVERY = 60;
+function trimLog(log) {
+  if (!Array.isArray(log)) return [];
+  while (log.length > LOG_MAX) {
+    const h = Math.floor(log.length / 2);
+    let old = log.slice(0, h).filter((r, i) => i % 2 === 0 || r[25]);
+    if (old.length > h * 0.75) old = old.filter((r, i) => i % 2 === 0);   // alerts on every row: thin anyway
+    log = old.concat(log.slice(h));
+  }
+  return log;
+}
 const S = {
   elm: null, demo: false, running: false, header: null, sup: null,
   data: {}, fails: {}, transSrc: null, transFails: 0,
@@ -740,6 +754,7 @@ const S = {
   log: store.get('th_log', []), logMeta: store.get('th_meta', null), rate: 0,
   sound: store.get('th_sound', true), voice: store.get('th_voice', true), lastBeep: 0, wl: null,
 };
+if (S.log.length > LOG_MAX) { S.log = trimLog(S.log); S.logTrimmed = true; }   // an old, oversized saved log gets cut down once
 
 /* ============================== ELM commands ============================== */
 async function cmd(c, timeout) {
@@ -1515,11 +1530,14 @@ function logRow(now) {
     [...S.codes.stored, ...S.codes.pending.map(c => c + '(p)')].join(' '), Object.keys(S.alerts).join(' '),
     d.map == null ? '' : d.map, ...CYL_DIDS.map(k => S.gm.val[k] || ''),
     d.odo == null ? '' : Math.round((d.odo + (S.odoAdd || 0)) * 10) / 10, d.maf == null ? '' : Math.round(d.maf * 100) / 100, d.lambda == null ? '' : Math.round(d.lambda * 1000) / 1000]);
-  if (S.log.length > 12000) S.log.splice(0, S.log.length - 12000);
+  if (S.log.length > LOG_MAX) S.log = trimLog(S.log);
   if (!S.logMeta) S.logMeta = { start: now, reader: S.elm ? S.elm.name : '', demo: S.demo };
-  if (S.log.length % 20 === 0) saveLog();
+  if (S.log.length % LOG_SAVE_EVERY === 0) saveLog();
 }
-function saveLog() { store.set('th_meta', S.logMeta); store.set('th_drive', S.drive); if (!store.set('th_log', S.log)) { S.log.splice(0, Math.floor(S.log.length / 3)); store.set('th_log', S.log); } }
+function saveLog() {
+  store.set('th_meta', S.logMeta); store.set('th_drive', S.drive);
+  if (!store.set('th_log', S.log)) { try { localStorage.removeItem('th_log'); } catch (e) {} S.log = S.log.slice(Math.floor(S.log.length / 3)); store.set('th_log', S.log); }
+}
 window.addEventListener('pagehide', saveLog);
 function csv(rows) { return [COLS.join(','), ...(rows || S.log).map(r => r.map(x => /[",\s]/.test(String(x)) ? '"' + String(x).replace(/"/g, '""') + '"' : x).join(','))].join('\n'); }
 function stats(rows, idx, filt) {
@@ -1632,7 +1650,13 @@ async function ghPut(path, text) {
   if (r.status === 403 || r.status === 404) throw new Error('Key can\'t save there — Contents must be "Read and write"');
   if (!r.ok) throw new Error('GitHub said ' + r.status);
 }
-function saveQueue() { if (!store.set('th_queue', S.queue)) { const small = S.queue.filter(q => !/\.(csv|json)$/.test(q.path)); store.set('th_queue', small); } }
+// Drives wait here until there's signal (or a GitHub key). Keep the waiting raw data under ~1.2 MB: oldest drive CSVs
+// go first, summaries stay. Unlimited, this filled the old iPad's memory and storage.
+function capQueue() {
+  let tot = 0; for (const q of S.queue) tot += q.text.length;
+  for (let i = 0; tot > 1200000 && i < S.queue.length;) { const q = S.queue[i]; if (/\.csv$/.test(q.path)) { tot -= q.text.length; S.queue.splice(i, 1); } else i++; }
+}
+function saveQueue() { capQueue(); if (!store.set('th_queue', S.queue)) { const small = S.queue.filter(q => !/\.(csv|json)$/.test(q.path)); store.set('th_queue', small); } }
 let flushing = false;
 async function flushQueue() {
   if (flushing || !S.queue.length || !S.cfg.token) { renderCloud(); return; }
@@ -2129,6 +2153,8 @@ function renderDash() {
 }
 setInterval(() => { if (S.dash) $('#dClock').textContent = clock12(); }, 10000);
 function render() {
+  // Dash view covers the full page, so only draw what the dash shows. Redrawing every hidden card each second was too much for an old iPad.
+  if (S.dash) { renderBanner(); mtRender(); renderDash(); return; }
   const d = S.data;
   for (const t of TILES) {
     const el = $('#t_' + t.k), v = t.k === 'odoT' ? odoLive() : d[t.k], lv = (S.tileLv && S.tileLv[t.k]) || 'ok';
@@ -2158,7 +2184,10 @@ function render() {
   $('#pendV').textContent = C.checked ? (C.pending.length ? C.pending.length : 'None') : '—';
   const all = [...C.stored.map(c => [c, 'Stored']), ...C.pending.filter(c => !C.stored.includes(c)).map(c => [c, 'Pending'])];
   $('#codeList').innerHTML = all.map(([c, k]) => `<span class="code"><b>${c}</b> · ${k}<br>${DTC_TEXT[c] || 'Look this one up'} · <a href="https://www.google.com/search?q=2019+Silverado+5.3+${c}" target="_blank" rel="noopener">Look up ›</a></span>`).join('');
-  // banner
+  renderBanner();
+  renderRest();
+}
+function renderBanner() {
   const list = Object.values(S.alerts).sort((a, b) => LV[b.level] - LV[a.level] || b.at - a.at);
   const bn = $('#banner'), top1 = list[0];
   if (S.scan) { const p = Math.round(scanFrac() * 100); bn.className = 'banner' + (S.scan.prompt ? ' warn' : ''); $('#bTitle').textContent = S.scan.prompt || 'Scanning the truck… ' + p + '%'; $('#bMsg').textContent = S.scan.msg; $('#bMore').textContent = S.scan.prompt ? '' : 'Stay parked. Leave it idling.'; $('#bRow').hidden = true; }
@@ -2169,6 +2198,8 @@ function render() {
     $('#bMore').textContent = list.length > 1 ? '+ ' + list.slice(1).map(a => a.title).join(' · ') : '';
     $('#bRow').hidden = list.every(a => a.acked);
   }
+}
+function renderRest() {
   // history
   $('#hist').innerHTML = S.history.length ? S.history.map(h => `<div><span class="tm">${hhmm(h.at)}</span><span><span class="dot ${h.level}"></span>${h.title}</span></div>`).join('')
     : '<div><span class="tm"></span><span style="color:var(--muted)">None yet.</span></div>';
@@ -2334,6 +2365,7 @@ $('#leakBtn').onclick = () => { if (S.leakTest) { S.leakTest = null; renderLeak(
 $('#cfgFlush').onclick = () => { S.cloudMsg = null; if (!S.queue.length) { toast('Nothing waiting'); renderCloud(); return; } flushQueue(); };
 $('#cfgRepo').value = S.cfg.repo || 'kaleforall/truck-logs'; $('#cfgToken').value = S.cfg.token || '';
 
+if (S.logTrimmed) saveLog();
 buildUI(); renderFills(); render(); setButtons(); checkStaleDrive(); flushQueue();
 if (S.cfg.token) syncLoad().then(() => { if (syncDirty) syncSoon(); }).catch(() => {});
 if (!navigator.bluetooth) status('Open this page in the free Bluefy app to connect. Demo works anywhere.');
