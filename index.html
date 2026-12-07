@@ -247,6 +247,7 @@
   .mt-bar i{display:block;height:100%;width:0;border-radius:99px;background:var(--ok)}
   .mt.warn .mt-bar i{background:var(--warn)} .mt.alarm .mt-bar i{background:var(--alarm)} .mt.na .mt-bar i{background:var(--dim)}
   .mt-sub{font-size:12.5px;color:var(--muted);line-height:1.4}
+  .mt.since.ok .mt-left{color:var(--text)} .mt.since .mt-bar{height:0;margin:4px 0 2px}
   .mt-btns{display:flex;margin-top:8px}
   .mt-btns button{flex:1;margin-right:8px} .mt-btns button:last-child{margin-right:0;flex:0 0 84px}
   button.confirm{background:var(--warn)!important;color:#1a1200!important}
@@ -1776,6 +1777,8 @@ const MT_DEF = [
   { id: 'trans', name: 'Transmission fluid & filter', short: 'Trans fluid', every: 45000, months: null, main: true, note: 'Mobil 1 LV ATF HP', seed: { mi: 65000, at: null, src: 'dealer' } },
   { id: 'rotate', name: 'Tire rotation', short: 'Rotation', every: 7500, months: null, main: true, note: '' },
   { id: 'airf', name: 'Engine air filter', short: 'Air filter', every: 22500, months: 24, main: true, note: 'ACDelco A3246C' },
+  // not a service: counts miles up from the day it went in
+  { id: 'lift', name: 'Front 2.5" lift', short: 'Lift', since: true, every: null, months: null, main: true, note: 'Watch CV boots, ball joints and upper control arms' },
   { id: 'cabin', name: 'Cabin air filter', short: 'Cabin filter', every: 22500, months: 24, note: '' },
   { id: 'tcase', name: 'Transfer case fluid', short: 'Transfer case', every: 45000, months: null, note: '', seed: 'factory' },
   { id: 'diffs', name: 'Front & rear diff fluid', short: 'Diff fluid', every: 45000, months: null, note: '', seed: 'factory' },
@@ -1800,7 +1803,13 @@ function mtSet(id, patch) {
   Object.assign(r, patch, { u: Date.now() });
   mtSave(); mtRender(true); syncSoon(true);
 }
-function mtStatus(r, odo, now) {
+function mtStatus(r, odo, now, d) {
+  if (d && d.since) {               // mileage counter, not a service: never due
+    if (r.mi == null && r.at == null) return { lv: 'na', left: 'Not set', short: 'not set', frac: 0, rank: -1 };
+    const mi = r.mi != null && odo != null ? Math.max(0, odo - r.mi) : null;
+    return { lv: 'ok', left: mi != null ? fmt(mi) + ' mi since install' : 'Since ' + dateStr(r.at),
+      short: mi != null ? fmt(mi) + ' mi' : durStr(now - r.at), frac: 0, rank: -1 };
+  }
   const hasMi = !!r.every && r.mi != null && odo != null, hasT = !!r.months && r.at != null;
   if (!hasMi && !hasT) return { lv: 'na', left: r.mi == null && r.at == null ? 'Not set' : '—', short: 'not set', frac: 0, rank: -1 };
   let fm = -1, ft = -1, lm = 0, lt = 0;
@@ -1813,6 +1822,11 @@ function mtStatus(r, odo, now) {
   return { lv: frac >= 1 ? 'alarm' : frac >= 0.85 ? 'warn' : 'ok', left, short, frac, rank: frac };
 }
 function mtSub(d, r) {
+  if (d.since) {
+    const inst = r.mi == null && r.at == null ? 'Tap Edit and enter the odometer from the day it went in'
+      : 'Installed at ' + [r.mi != null ? fmt(r.mi) + ' mi' : null, r.at != null ? dateStr(r.at) : null].filter(Boolean).join(', ');
+    return esc(inst) + (d.note ? '<br>' + esc(d.note) : '');
+  }
   const last = r.mi == null && r.at == null ? 'Never logged' :
     'Last: ' + [r.mi != null && (r.every || r.src !== 'factory') ? (r.src === 'dealer' ? '~' : '') + fmt(r.mi) + ' mi' : null, r.at != null ? dateStr(r.at) : null].filter(Boolean).join(', ') +
     (r.src === 'factory' ? ' (factory, assumed)' : r.src === 'dealer' ? ' (dealer flush)' : '');
@@ -1824,12 +1838,12 @@ function buildMaint() {
     <div class="mt-top"><span class="mt-name">${esc(d.name)}</span><span class="mt-left">—</span></div>
     <div class="mt-bar"><i></i></div>
     <div class="mt-sub"></div>
-    <div class="mt-btns"><button class="small" data-act="done" data-id="${d.id}">Done today</button><button class="small" data-act="edit" data-id="${d.id}">Edit</button></div>
+    <div class="mt-btns">${d.since ? '' : `<button class="small" data-act="done" data-id="${d.id}">Done today</button>`}<button class="small" data-act="edit" data-id="${d.id}">Edit</button></div>
     <div class="form" data-form="${d.id}" hidden>
-      <div class="f2"><label class="field"><span>Last done at (mi)</span><input data-f="mi" type="number" inputmode="numeric" min="0"></label>
+      <div class="f2"><label class="field"><span>${d.since ? 'Installed at (mi)' : 'Last done at (mi)'}</span><input data-f="mi" type="number" inputmode="numeric" min="0"></label>
         <label class="field"><span>On (date)</span><input data-f="at" type="date"></label></div>
-      <div class="f2"><label class="field"><span>Every (mi)</span><input data-f="every" type="number" inputmode="numeric" min="0"></label>
-        <label class="field"><span>Or every (months)</span><input data-f="months" type="number" inputmode="numeric" min="0"></label></div>
+      ${d.since ? '' : `<div class="f2"><label class="field"><span>Every (mi)</span><input data-f="every" type="number" inputmode="numeric" min="0"></label>
+        <label class="field"><span>Or every (months)</span><input data-f="months" type="number" inputmode="numeric" min="0"></label></div>`}
       <div class="btns"><button class="small primary" data-act="save" data-id="${d.id}">Save</button><button class="small" data-act="cancel" data-id="${d.id}">Cancel</button></div>
     </div></div>`).join('');
 }
@@ -1838,8 +1852,8 @@ function mtRender(force) {
   const now = Date.now(); if (!force && now - mtRT < 2000) return; mtRT = now;
   const odo = odoNow(); let hidden = 0, chip = null, oil = null;
   for (const d of MT_DEF) {
-    const r = S.mt.items[d.id], st = mtStatus(r, odo, now), el = $('#mt_' + d.id);
-    const cls = 'mt ' + st.lv; if (el.className !== cls) el.className = cls;
+    const r = S.mt.items[d.id], st = mtStatus(r, odo, now, d), el = $('#mt_' + d.id);
+    const cls = 'mt ' + st.lv + (d.since ? ' since' : ''); if (el.className !== cls) el.className = cls;
     const lf = el.querySelector('.mt-left'); if (lf.textContent !== st.left) lf.textContent = st.left;
     el.querySelector('.mt-bar i').style.width = Math.min(100, Math.max(0, st.frac * 100)) + '%';
     const sub = mtSub(d, r); if (mtCache[d.id] !== sub) { mtCache[d.id] = sub; el.querySelector('.mt-sub').innerHTML = sub; }
@@ -1857,9 +1871,10 @@ function mtRender(force) {
     : S.odoStore ? 'Last read ' + whenStr(S.odoStore.at) : 'Connect to read it');
 }
 function openMtEdit(id) {
-  const r = S.mt.items[id], form = $('#mt_' + id + ' .form'), o = odoNow();
-  const set = (k, v) => { form.querySelector('[data-f="' + k + '"]').value = v == null ? '' : v; };
-  set('mi', r.mi != null ? Math.round(r.mi) : (o != null ? Math.round(o) : null)); set('at', dateOut(r.at != null ? r.at : Date.now()));
+  const r = S.mt.items[id], d = MT_DEF.find(x => x.id === id), form = $('#mt_' + id + ' .form'), o = odoNow();
+  const set = (k, v) => { const i = form.querySelector('[data-f="' + k + '"]'); if (i) i.value = v == null ? '' : v; };
+  if (d.since) { set('mi', r.mi != null ? Math.round(r.mi) : null); set('at', r.at != null ? dateOut(r.at) : null); }   // install day, not today
+  else { set('mi', r.mi != null ? Math.round(r.mi) : (o != null ? Math.round(o) : null)); set('at', dateOut(r.at != null ? r.at : Date.now())); }
   set('every', r.every); set('months', r.months);
   form.hidden = false; mtRender(true);
 }
@@ -1874,9 +1889,14 @@ $('#mtList').onclick = e => {
   } else if (act === 'edit') { if (form.hidden) openMtEdit(id); else { form.hidden = true; mtRender(true); } }
   else if (act === 'cancel') { form.hidden = true; mtRender(true); }
   else if (act === 'save') {
-    const f = k => form.querySelector('[data-f="' + k + '"]').value.trim(), num = k => f(k) === '' ? null : +f(k);
+    const f = k => { const i = form.querySelector('[data-f="' + k + '"]'); return i ? i.value.trim() : ''; }, num = k => f(k) === '' ? null : +f(k);
     const mi = num('mi'), every = num('every'), months = num('months'), at = f('at') ? dateIn(f('at')) : null;
     if (mi != null && (isNaN(mi) || mi < 0 || mi > 1e6)) { toast('Check the mileage'); return; }
+    if (d.since) {
+      if (mi == null && at == null) { toast('Enter the install mileage'); return; }
+      const o = odoNow(); if (mi != null && o != null && mi > o + 5) { toast('That\'s above the odometer (' + fmt(o) + ' mi)'); return; }
+      form.hidden = true; mtSet(id, { mi, at, every: null, months: null, src: 'manual' }); toast(d.name + ' saved'); return;
+    }
     if ((every == null || isNaN(every) || every <= 0) && (months == null || isNaN(months) || months <= 0)) { toast('Set miles or months'); return; }
     form.hidden = true;
     mtSet(id, { mi, at, every: every > 0 ? every : null, months: months > 0 ? months : null, src: 'manual' }); toast(d.name + ' saved');
@@ -2005,7 +2025,7 @@ let syncT = null, syncBusy = false, syncDirty = false;
 function syncSoon(quick) { syncDirty = true; if (!S.cfg.token) return; clearTimeout(syncT); syncT = setTimeout(syncSave, quick ? 1500 : 4000); }
 function syncDoc() {
   const odo = odoNow(), now = Date.now();
-  const status = MT_DEF.map(d => { const r = S.mt.items[d.id], st = mtStatus(r, odo, now);
+  const status = MT_DEF.map(d => { const r = S.mt.items[d.id], st = mtStatus(r, odo, now, d);
     return { item: d.name, last_mi: r.mi, last_date: r.at ? dateOut(r.at) : null, source: r.src || null, every_mi: r.every, every_months: r.months, status: st.left }; });
   const T = tanks().list;
   return { v: 1, saved: new Date(now).toISOString(), about: 'Written by the Silverado Health app. Miles; times are ms since 1970.',
